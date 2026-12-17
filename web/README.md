@@ -65,6 +65,16 @@ numbered pieces. The stream is TLS 1.3 with a key made from the room code,
 so the database carries only what it cannot read — and an iPad and a
 browser can each host the other.
 
+A browser has only six connections to the database at once (HTTP/1.1),
+and a stream holds one for as long as it is open, so the relay keeps to
+few: one stream for the pieces coming in, at most three requests going
+out (each carrying everything written since the last), read pieces
+deleted together a few times a second, and whether a link has ended asked
+every three seconds instead of streamed. `test/latency.test.ts` plays a
+room over a line like a classroom's to the database in Singapore (70 ms
+a request), in two browsers and in two tabs of one: a ping of about 150 ms
+either way, where it used to take a second and more.
+
 Internet rooms start **off**. Turning them on takes the family passcode, or,
 when there is none, a grown-up's question (Settings → Family).
 

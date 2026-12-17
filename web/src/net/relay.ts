@@ -35,10 +35,124 @@ export interface BytePipe {
 }
 
 /**
- * One connection's two directions through the database. Pieces go up a few
- * at a time — the other end puts them back in order by their numbers, so
- * there is no need to wait for each before sending the next — and pieces
- * read are deleted.
+ * Everything one end has to write to the relay: each pipe's next piece, and
+ * the pieces read that are to be deleted. A browser has only six
+ * connections to the database (HTTP/1.1) and its streams hold some of them;
+ * a request for every piece and every delete queued behind one another, and
+ * what was said arrived seconds later. Now there are at most three requests
+ * at a time, each carrying whatever gathered while the ones before were on
+ * their way, and deletes go together in a request of their own, a few times
+ * a second, behind the pieces.
+ *
+ * Each request writes under one link only (`up/<link>` or `down/<link>`),
+ * so a stream sees keys of a single step, as an iPad reads them.
+ */
+export class RelayCourier {
+  /** Requests at once: with a stream or two, five of the six connections at most, one left for the room's listing. */
+  static readonly maximumInFlight = 3;
+  /** How often read pieces are cleared (milliseconds). */
+  static readonly removalInterval = 250;
+
+  private pipes = new Set<RelayPipe>();
+  /** Read pieces to delete, by the link they are under. */
+  private removals = new Map<string, Set<string>>();
+  private inFlight = 0;
+  /** Pipes take turns going first, so a busy one cannot fill every request. */
+  private turn = 0;
+  private lastRemoval = 0;
+  private removalTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly database: CloudDatabase) {}
+
+  add(pipe: RelayPipe): void {
+    this.pipes.add(pipe);
+    this.flush();
+  }
+
+  forget(pipe: RelayPipe): void {
+    this.pipes.delete(pipe);
+    // Its link is cleared as a whole when it ends.
+    this.removals.delete(pipe.inPath);
+  }
+
+  /** Read pieces under `path` to clear. */
+  remove(path: string, keys: string[]): void {
+    const set = this.removals.get(path) ?? new Set<string>();
+    for (const k of keys) set.add(k);
+    this.removals.set(path, set);
+    this.flush();
+  }
+
+  flush(): void {
+    while (this.inFlight < RelayCourier.maximumInFlight) {
+      const pieces = this.nextPieces();
+      if (pieces) { this.start(pieces.path, pieces.values, pieces.pipe); continue; }
+      const removals = this.nextRemovals();
+      if (removals) { this.start(removals.path, removals.values, null); continue; }
+      return;
+    }
+  }
+
+  private nextPieces(): { path: string; values: Record<string, Json>; pipe: RelayPipe } | null {
+    const pipes = [...this.pipes];
+    for (let i = 0; i < pipes.length; i++) {
+      const pipe = pipes[(i + this.turn) % pipes.length];
+      // Whatever the pipe gathered since its last piece goes as one.
+      const piece = pipe.takePiece();
+      if (!piece) continue;
+      this.turn = (this.turn + i + 1) % pipes.length;
+      return { path: pipe.outPath, values: { [piece.key]: piece.base64 }, pipe };
+    }
+    return null;
+  }
+
+  private nextRemovals(): { path: string; values: Record<string, Json> } | null {
+    const first = this.removals.entries().next();
+    if (first.done) return null;
+    const wait = this.lastRemoval + RelayCourier.removalInterval - Date.now();
+    if (wait > 0) {
+      this.removalTimer ??= setTimeout(() => { this.removalTimer = null; this.flush(); }, wait);
+      return null;
+    }
+    const [path, keys] = first.value;
+    this.removals.delete(path);
+    this.lastRemoval = Date.now();
+    const values: Record<string, Json> = {};
+    for (const k of keys) values[k] = null;
+    return { path, values };
+  }
+
+  private start(path: string, values: Record<string, Json>, pipe: RelayPipe | null): void {
+    this.inFlight += 1;
+    if (pipe) pipe.sending += 1;
+    void this.send(path, values, pipe).finally(() => {
+      this.inFlight -= 1;
+      if (pipe) pipe.sending -= 1;
+      this.flush();
+    });
+  }
+
+  private async send(path: string, values: Record<string, Json>, pipe: RelayPipe | null): Promise<void> {
+    for (let tries = 1; ; tries++) {
+      // A pipe that has ended takes nothing more; what it had is gone with it.
+      if (pipe?.isClosed) return;
+      try {
+        await this.database.update(path, values);
+        return;
+      } catch {
+        // A delete that will not go is harmless (the link has ended); a piece that will not go ends its pipe.
+        if (!pipe) return;
+        if (tries >= 5) { pipe.close(); return; }
+        await new Promise((r) => setTimeout(r, tries * 400));
+      }
+    }
+  }
+}
+
+/**
+ * One connection's two directions through the database. What is written is
+ * gathered into numbered pieces and sent by the courier; the other end puts
+ * them back in order by their numbers, and pieces read are deleted.
  */
 export class RelayPipe implements BytePipe {
   private receiver: ((bytes: Uint8Array) => void) | null = null;
@@ -46,17 +160,18 @@ export class RelayPipe implements BytePipe {
   private early: Uint8Array[] = [];
   private outbox = new RelayOutbox();
   private inbox = new RelayInbox();
-  private inFlight = 0;
+  /** Requests carrying a piece of this pipe now. */
+  sending = 0;
   private started = false;
   private closed = false;
   private handlers: (() => void)[] = [];
 
-  constructor(private readonly database: CloudDatabase, readonly outPath: string, readonly inPath: string, private readonly maximumInFlight = 3) {}
+  constructor(private readonly courier: RelayCourier, readonly outPath: string, readonly inPath: string) {}
 
   get isClosed(): boolean { return this.closed; }
   get bytesWaiting(): number { return this.outbox.pendingBytes; }
   /** Everything written has reached the database. */
-  get isIdle(): boolean { return this.inFlight === 0 && this.outbox.isEmpty; }
+  get isIdle(): boolean { return this.sending === 0 && this.outbox.isEmpty; }
 
   get onData(): (bytes: Uint8Array) => void { return this.receiver ?? (() => {}); }
   set onData(handler: (bytes: Uint8Array) => void) {
@@ -67,38 +182,19 @@ export class RelayPipe implements BytePipe {
   /** Writes are held until the link is claimed. */
   start(): void {
     this.started = true;
-    this.flush();
+    this.courier.add(this);
   }
 
   write(bytes: Uint8Array): void {
     if (this.closed) return;
     this.outbox.append(bytes);
-    this.flush();
+    if (this.started) this.courier.flush();
   }
 
-  private flush(): void {
-    while (this.started && !this.closed && this.inFlight < this.maximumInFlight) {
-      const piece = this.outbox.take();
-      if (!piece) return;
-      this.inFlight += 1;
-      void this.send(this.outPath + '/' + piece.key, piece.base64).finally(() => {
-        this.inFlight -= 1;
-        this.flush();
-      });
-    }
-  }
-
-  private async send(path: string, base64: string): Promise<void> {
-    for (let tries = 1; ; tries++) {
-      try {
-        await this.database.put(path, base64);
-        return;
-      } catch {
-        if (this.closed) return;
-        if (tries >= 5) { this.close(); return; }
-        await new Promise((r) => setTimeout(r, tries * 400));
-      }
-    }
+  /** The next piece to send, for the courier: everything written since the last. */
+  takePiece(): { key: string; base64: string } | null {
+    if (!this.started || this.closed) return null;
+    return this.outbox.take();
   }
 
   /** Everything waiting under this link in the database, to this end; then the pieces read are deleted. */
@@ -110,9 +206,7 @@ export class RelayPipe implements BytePipe {
     }
     const consumed = this.inbox.takeConsumed();
     if (!consumed.length || this.closed) return;
-    const removals: Record<string, Json> = {};
-    for (const key of consumed) removals[key] = null;
-    this.database.update(this.inPath, removals).catch(() => {});
+    this.courier.remove(this.inPath, consumed);
   }
 
   whenClosed(handler: () => void): void {
@@ -122,6 +216,7 @@ export class RelayPipe implements BytePipe {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.courier.forget(this);
     for (const h of this.handlers.splice(0)) {
       try { h(); } catch { /* one listener's trouble is not the others' */ }
     }
@@ -146,7 +241,7 @@ export async function openGuestLink(database: CloudDatabase, room: string): Prom
     if (e instanceof CloudError && e.kind === 'denied') throw new RoomClosedError();
     throw e;
   }
-  const pipe = new RelayPipe(database, CloudPath.up(room, link), CloudPath.down(room, link));
+  const pipe = new RelayPipe(new RelayCourier(database), CloudPath.up(room, link), CloudPath.down(room, link));
   const streams: CloudStream[] = [];
   pipe.whenClosed(() => {
     for (const s of streams) s.stop();
@@ -162,16 +257,21 @@ export async function openGuestLink(database: CloudDatabase, room: string): Prom
     down.apply(event);
     pipe.deliver(jsonObject(down.value) ?? {});
   }));
-  const claim = new CloudMirror();
+  // Whether the host has ended the connection is asked now and then, not streamed: a stream
+  // holds one of the browser's six connections to the database for as long as it is open.
   let seen = false;
   let closing: ReturnType<typeof setTimeout> | null = null;
-  streams.push(database.stream(CloudPath.link(room, link), (event) => {
-    claim.apply(event);
-    if (claim.value !== null) seen = true;
-    // The host ended the connection. Its last pieces come on the other stream, which is not
-    // in step with this one, so they are given a moment to arrive before the pipe closes.
-    if ((event.kind === 'cancel' || (seen && claim.value === null)) && !closing) closing = setTimeout(() => pipe.close(), 1500);
-  }));
+  const watch = setInterval(() => {
+    void database.get(CloudPath.link(room, link)).then((claim) => {
+      if (claim !== null) seen = true;
+      return seen && claim === null;
+    }, (e) => e instanceof CloudError && e.kind === 'denied').then((ended) => {
+      // The host ended the connection (gone, or no longer ours to read). Its last pieces come
+      // on the other stream, which is not in step with this, so they are given a moment first.
+      if (ended && !closing && !pipe.isClosed) closing = setTimeout(() => pipe.close(), 1500);
+    });
+  }, RelayHost.watchInterval);
+  pipe.whenClosed(() => clearInterval(watch));
   pipe.whenClosed(() => { if (closing) clearTimeout(closing); });
   pipe.start();
   return pipe;
@@ -187,6 +287,8 @@ export class RelayHost {
   /** A new guest's connection. */
   onLink: (link: string, pipe: RelayPipe) => void = () => {};
   static readonly maximumLinks = 64;
+  /** How often the links are looked at, for guests who have left (milliseconds). */
+  static readonly watchInterval = 3000;
 
   private pipes = new Map<string, RelayPipe>();
   /** Links that have ended, never reopened by a late piece. */
@@ -195,8 +297,12 @@ export class RelayHost {
   private listed = new Set<string>();
   private streams: CloudStream[] = [];
   private stopped = false;
+  /** Every guest's pieces go out together. */
+  private readonly courier: RelayCourier;
 
-  constructor(private readonly database: CloudDatabase, readonly room: string) {}
+  constructor(private readonly database: CloudDatabase, readonly room: string) {
+    this.courier = new RelayCourier(database);
+  }
 
   get linkCount(): number { return this.pipes.size; }
 
@@ -206,12 +312,15 @@ export class RelayHost {
       up.apply(event);
       this.update(jsonObject(up.value) ?? {});
     }));
-    // A guest who leaves removes their link: their connection here goes too.
-    const links = new CloudMirror();
-    this.streams.push(this.database.stream(CloudPath.links(this.room), (event) => {
-      links.apply(event);
-      this.closeLinks(new Set(Object.keys(jsonObject(links.value) ?? {})));
-    }));
+    // A guest who leaves removes their link: their connection here goes too. Looked at now and
+    // then rather than streamed, which would hold one of the browser's six connections to the database.
+    const watch = setInterval(() => {
+      if (this.stopped) return;
+      this.database.get(CloudPath.links(this.room)).then((links) => {
+        if (!this.stopped) this.closeLinks(new Set(Object.keys(jsonObject(links) ?? {})));
+      }, () => {});
+    }, RelayHost.watchInterval);
+    this.streams.push({ stop: () => clearInterval(watch) });
   }
 
   /**
@@ -253,7 +362,7 @@ export class RelayHost {
 
   private open(link: string): RelayPipe | null {
     if (this.pipes.size >= RelayHost.maximumLinks) return null;
-    const pipe = new RelayPipe(this.database, CloudPath.down(this.room, link), CloudPath.up(this.room, link));
+    const pipe = new RelayPipe(this.courier, CloudPath.down(this.room, link), CloudPath.up(this.room, link));
     pipe.whenClosed(() => {
       this.pipes.delete(link);
       this.finished.add(link);
