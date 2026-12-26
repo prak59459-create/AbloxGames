@@ -1,0 +1,6 @@
+.venv/
+config.toml
+data/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

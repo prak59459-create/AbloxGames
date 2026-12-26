@@ -1,0 +1,59 @@
+# What a user of JARVIS does on a fresh Windows: setup.bat, then a spoken
+# conversation, through a virtual sound card. The runner has no GPU, so the
+# expert is a much smaller model. It downloads about 5 GB, so it only runs
+# when something about the setup has changed.
+name: JARVIS (setup on Windows)
+
+on:
+  push:
+    paths:
+      - jarvis/*.bat
+      - jarvis/setup.ps1
+      - jarvis/uv.lock
+      - jarvis/e2e/**
+      - jarvis/src/jarvis/downloads.py
+      - jarvis/src/jarvis/install.py
+      - jarvis/src/jarvis/services.py
+      - jarvis/src/jarvis/winjob.py
+      - jarvis/src/jarvis/voice/audio.py
+      - .github/workflows/jarvis-setup.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jarvis-setup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: jarvis
+        shell: cmd
+    env:
+      JARVIS_NO_PAUSE: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: LABSN/sound-ci-helpers@v1
+      - name: Choose a small expert
+        run: |
+          echo [expert]> config.toml
+          echo model = "qwen3:0.6b">> config.toml
+      - run: call setup.bat
+      - run: call jarvis.bat doctor
+      - run: call jarvis.bat bench
+      - name: A spoken conversation
+        run: |
+          pipx run uv sync --locked
+          pipx run uv run pytest e2e -s
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: |
+            jarvis/data/logs
+            jarvis/data/bench

@@ -1,0 +1,59 @@
+# JARVIS の設定。変えたい行の先頭の「# 」を消して、値を書き換えてください。
+# 書いてある値は初期値です。変えたあとは JARVIS を起動し直します。
+
+# Ollama の場所
+# ollama_url = "http://127.0.0.1:11434"
+
+[quick]
+# 即答用の小さいモデル。CPU と RAM だけで動きます。変えたら setup.bat を実行してください。
+# model = "hf.co/mmnga/sarashina2.2-0.5b-instruct-v0.1-gguf:Q4_K_M"
+# 使う CPU スレッドの数
+# threads = 4
+# 一度に読める長さ（トークン）
+# context = 2048
+# この秒数で返事ができなければ、本格処理用のモデルにまかせます。
+# timeout = 1.5
+
+[expert]
+# 本格処理用のモデル。GPU で動きます。変えたら setup.bat を実行してください。
+# model = "qwen3.5:9b"
+# 一度に読める長さ（トークン）。長くするほど VRAM を使います。
+# context = 8192
+# 1 回の答えの長さの上限（トークン）
+# max_tokens = 1024
+# 0 に近いほど堅実、大きいほど自由な答えになります。
+# temperature = 0.6
+# true: いつも VRAM に置いておく。false: 5 分使わなければ VRAM を空ける（画像生成と併用するとき）。
+# keep_loaded = true
+# 答えが始まるまでこの秒数を超えたら「もう少しかかります。」と伝えます。
+# progress_after = 8.0
+# この秒数のあいだ何も出てこなければ中止します。
+# timeout = 120.0
+
+[voice]
+# VOICEVOX の場所
+# url = "http://127.0.0.1:50021"
+# VOICEVOX エンジン（run.exe）の場所。空なら自動で探します。
+# engine_path = ""
+# 声とスタイルの名前
+# speaker = "青山龍星"
+# style = "ノーマル"
+# 話す速さ、高さ、抑揚、音量
+# speed = 1.1
+# pitch = 0.0
+# intonation = 1.0
+# volume = 1.0
+# スピーカーの名前（一部でよい）。空なら Windows の既定の機器です。
+# device = ""
+
+[mic]
+# マイクの名前（一部でよい）。空なら Windows の既定の機器です。
+# device = ""
+# 音声認識に使う CPU スレッドの数
+# threads = 4
+# 声の拾いやすさ（0.1〜0.9）。雑音に反応するなら下げ、声を拾わないなら上げます。
+# sensitivity = 0.5
+# この秒数だけ黙ると、話し終わりとみなします。
+# end_silence = 0.6
+# この秒数だけ会話がなければマイクをオフにします。0 ならオフにしません。
+# idle_after = 60.0
