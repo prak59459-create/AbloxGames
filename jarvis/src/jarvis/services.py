@@ -79,6 +79,12 @@ class Server:
         self.close()
         return False
 
+    async def keep_up(self, every: float) -> None:
+        """Starts the server again should it ever end."""
+        while True:
+            await asyncio.sleep(every)
+            await self.ensure()
+
     def _start(self, command: list[str]) -> subprocess.Popen[bytes]:
         logs = config.home() / "data" / "logs"
         logs.mkdir(parents=True, exist_ok=True)

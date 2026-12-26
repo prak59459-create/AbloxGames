@@ -52,6 +52,23 @@ async def test_a_server_that_jarvis_started_ends_with_it(port: int, home: Path) 
     assert (home / "data" / "logs" / "test.log").exists()
 
 
+async def test_a_server_that_dies_is_started_again(port: int) -> None:
+    async with client(f"http://127.0.0.1:{port}") as http:
+        command = [sys.executable, "-c", PROGRAM, str(port)]
+        server = Server("Test", http, "/version", command, {"VERSION": "1.0"})
+        assert await server.ensure(wait=20)
+        watch = asyncio.create_task(server.keep_up(every=0.05))
+        assert server._process
+        server._process.kill()
+        server._process.wait()
+        async with asyncio.timeout(20):
+            while not await server.version():
+                await asyncio.sleep(0.05)
+        watch.cancel()
+        await asyncio.gather(watch, return_exceptions=True)
+        server.close()
+
+
 async def test_a_program_that_fails_is_noticed_at_once(port: int) -> None:
     async with client(f"http://127.0.0.1:{port}") as http:
         assert not await Server("Test", http, "/version", None).ensure()

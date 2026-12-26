@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 # that, so they stay; and in an Ollama that is not its own they are still gone soon after JARVIS is.
 _KEEP = "30m"
 _KEEP_FOR_NOW = "5m"
-_HEARTBEAT = 300.0
+_HEARTBEAT = 60.0
 # A voice that fails fails for every sentence; the user is told once in this many seconds.
 _COMPLAINT_PAUSE = 60.0
 
@@ -96,7 +96,8 @@ class App:
             on_sleep=self._sleep,
         )
         at_end.push_async_callback(core.stop)
-        self._spawn(self._keep_loaded(server, quick, expert), "モデルの常駐")
+        self._spawn(server.keep_up(_HEARTBEAT), "Ollama の見守り")
+        self._spawn(self._keep_loaded(quick, expert), "モデルの常駐")
         if self._with_voice:
             self._listener = await self._open_ears(core, mouth)
         core.announce(instant.READY)
@@ -116,8 +117,8 @@ class App:
         except ModelError as error:
             self._tell(f"即答用のモデルを読み込めません: {error}")
 
-    async def _keep_loaded(self, server: Server, quick: OllamaModel, expert: OllamaModel) -> None:
-        """Keeps the models in memory for as long as JARVIS runs, and Ollama running."""
+    async def _keep_loaded(self, quick: OllamaModel, expert: OllamaModel) -> None:
+        """Keeps the models in memory for as long as JARVIS runs."""
         # The expert first: to make room for it, Ollama may drop the quick model.
         kept = (expert, quick) if self._config.expert.keep_loaded else (quick,)
         try:
@@ -125,15 +126,13 @@ class App:
                 self._tell(f"本格処理用のモデル {expert.name} がありません。{_RUN_SETUP}")
         except ModelError as error:
             log.warning("nothing is known about the expert: %s", error)
+        before: list[str] = []
         while True:
-            for model in kept:
-                try:
-                    await model.load()
-                    log.info("in memory: %s", await model.resident())
-                except ModelError as error:
-                    log.warning("%s is not loaded: %s", model.name, error)
+            now = [await _hold(model) for model in kept]
+            if now != before:
+                log.info("in memory: %s", " / ".join(now))
+            before = now
             await asyncio.sleep(_HEARTBEAT)
-            await server.ensure()
 
     async def _open_mouth(self, at_end: AsyncExitStack[Any]) -> Speaker | Silence:
         if not self._with_voice:
@@ -159,6 +158,7 @@ class App:
             self._tell(f"声を出せないので、文字だけで答えます: {error}")
             return Silence()
         at_end.callback(loudspeaker.close)
+        self._spawn(engine.keep_up(_HEARTBEAT), "VOICEVOX の見守り")
         speaker = Speaker(voice, loudspeaker, self._voice_failed)
         self._spawn(speaker.run(), "読み上げ")
         return speaker
@@ -251,6 +251,15 @@ class App:
 
     def _tell(self, text: str) -> None:
         self._bus.publish(Problem(text))
+
+
+async def _hold(model: OllamaModel) -> str:
+    """Loads the model, or just lets it stay on; says how that went."""
+    try:
+        await model.load()
+        return str(await model.resident())
+    except ModelError as error:
+        return f"not {model.name}: {error}"
 
 
 async def _unload(*loaded: OllamaModel) -> None:
