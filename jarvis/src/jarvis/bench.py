@@ -211,26 +211,29 @@ async def _measure_conversation(
 
 
 async def _soak(report: _Report, room: "_Room", minutes: float) -> None:
-    report.title(f"続けて動かしたときのメモリ（{minutes:g} 分）")
-    end = time.monotonic() + minutes * 60
+    report.title(f"続けて動かしたときのメモリ（{minutes:g} 分、始め → 半分 → 終わり）")
     turns = 0
-    # Everything has been used once by now, so what is added from here on is growth.
-    start = _memory()
-    while time.monotonic() < end:
-        text = (*_FIXED, *_SMALL_TALK, *_QUESTIONS)[turns % 14]
-        await room.ask(text, until="answer" if text in _QUESTIONS else "first reply")
-        turns += 1
-    for (what, now), (_, was) in zip(_memory(), start, strict=True):
-        report.add(what, f"{was:,} → {now:,} MiB（{now - was:+,} MiB）")
+    # Caches fill up at first. What still grows in the second half goes on growing.
+    seen = [_memory()]
+    for _ in range(2):
+        end = time.monotonic() + minutes * 30
+        while time.monotonic() < end:
+            text = (*_FIXED, *_SMALL_TALK, *_QUESTIONS)[turns % 14]
+            await room.ask(text, until="answer" if text in _QUESTIONS else "first reply")
+            turns += 1
+        seen.append(_memory())
+    for what in seen[0]:
+        start, middle, last = (memory[what] for memory in seen)
+        report.add(what, f"{start:,} → {middle:,} → {last:,} MiB（後半 {last - middle:+,} MiB）")
     report.add("会話の回数", f"{turns} 回")
 
 
-def _memory() -> list[tuple[str, int]]:
-    return [
-        ("JARVIS", system.memory_of([psutil.Process()])),
-        ("Ollama", system.memory_of([*system.processes("ollama"), *_runners()])),
-        ("VOICEVOX", system.memory_of(system.processes("run"))),
-    ]
+def _memory() -> dict[str, int]:
+    return {
+        "JARVIS": system.memory_of([psutil.Process()]),
+        "Ollama": system.memory_of([*system.processes("ollama"), *_runners()]),
+        "VOICEVOX": system.memory_of(system.processes("run")),
+    }
 
 
 class _Room:

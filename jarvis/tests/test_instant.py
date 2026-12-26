@@ -117,10 +117,22 @@ def test_tidy(heard: str, left: str) -> None:
         ("宿題を手伝って", Work.OTHER),
         ("東京から大阪までの距離", Work.OTHER),
         ("ネクタイの結び方", Work.OTHER),
+        ("世界で二番目に高い山", Work.OTHER),
+        ("ことわざを一つ", Work.OTHER),
+        ("もっと詳しく", Work.OTHER),
+        ("しりとりしよう", Work.OTHER),
+        ("七時に起こしてね", Work.OTHER),
+        ("宿題がわからない", Work.OTHER),
+        ("それは違うよ", Work.OTHER),
+        ("駅は近い？", Work.OTHER),
+        # A nod is enough for what has no end yet.
+        ("今日テストだったんだけど", Work.NOD),
         # Nothing may be promised about what JARVIS can't do yet.
         ("明日の予定を調べて", Work.OTHER),
         ("今日の天気を教えて", Work.OTHER),
         ("リビングの電気をつけて", Work.OTHER),
+        ("部屋の温度を下げて", Work.OTHER),
+        ("音楽をかけて", Work.OTHER),
     ],
 )
 def test_requests(text: str, work: Work) -> None:

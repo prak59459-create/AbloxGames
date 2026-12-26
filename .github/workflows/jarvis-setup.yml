@@ -47,6 +47,8 @@ jobs:
       - run: call jarvis.bat doctor
       - run: call jarvis.bat bench
       - name: A spoken conversation
+        env:
+          PYTHONUTF8: 1
         run: |
           pipx run uv sync --locked
           pipx run uv run pytest e2e -s

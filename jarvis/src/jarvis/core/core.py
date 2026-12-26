@@ -104,10 +104,11 @@ class Core:
         interrupted = self._mouth.interrupt()
         asked = self.conversation.answers_a_question(turn)
         fixed = instant.match(text)
-        if fixed and not (asked and fixed.action is Action.NOD):
+        nods = fixed is not None and fixed.action is Action.NOD
+        if fixed and not (nods and asked):
             await self._reply_instantly(turn, fixed, interrupted)
             return
-        work = instant.work_for(text)
+        work = Work.NOD if nods else instant.work_for(text)
         if work is None and not asked and (reply := await self._quick.reply(instant.tidy(text))):
             self._say(turn, reply, Source.QUICK)
             turn.finish(reply, Source.QUICK)

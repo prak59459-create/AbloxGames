@@ -151,6 +151,8 @@ async def test_small_talk_is_answered_by_the_quick_model(table: Table) -> None:
         ("暑いですね。水分をとりましょう。気をつけて。", "暑いですね。水分をとりましょう。"),
         ("暑いですね。何かお手伝いできることがあればお申し付けください。", "暑いですね。"),
         ("暑いですね。夏はまだまだ続きますので、熱中症には十分に気をつけてくださいね。", "暑いですね。"),
+        ("暑いですね。どういたしまして。", "暑いですね。"),
+        ("おめでとうございます。よくできました。", "おめでとうございます。よくできました。"),
         ("OKです。", "OKです。"),
     ],
 )
@@ -224,9 +226,10 @@ async def test_an_expert_that_is_too_slow_is_given_up() -> None:
 async def test_the_quick_model_hands_on_what_it_can_not_answer(table: Table) -> None:
     table.quick.scripts = [["@"]]
     table.expert.scripts = [[DELIVERED, "はい。"]]
-    await table.say("例の件")
+    await table.say("例の件が終わった")
     await table.quiet()
-    assert table.heard == [(Source.INSTANT, instant.NOD), (Source.EXPERT, "はい。")]
+    # Not 「はい。」: that would be a yes if it was a question.
+    assert table.heard == [(Source.INSTANT, "そうですね、少し考えます。"), (Source.EXPERT, "はい。")]
 
 
 @pytest.mark.parametrize(
@@ -241,9 +244,34 @@ async def test_the_quick_model_hands_on_what_it_can_not_answer(table: Table) -> 
         ["とても" * 20 + "長い返事です。"],
         ["けんかhappened。"],
         ["掃除しましょうか。"],
+        ["了解しました。温度を下げますね。"],
+        ["消しました。"],
+        ["はい。"],
+        ["暖かくしましょう。暖房をつけましょう。"],
+        ["それは困ったですね。"],
+        ["肩COですね。"],
+        ["大丈夫？助けるよ。"],
         [""],
     ],
-    ids=["slow", "gone", "unfinished", "echo", "korean", "german", "long", "mixed", "offer", "empty"],
+    ids=[
+        "slow",
+        "gone",
+        "unfinished",
+        "echo",
+        "korean",
+        "german",
+        "long",
+        "mixed",
+        "offer",
+        "claim",
+        "done",
+        "yes",
+        "device",
+        "slip",
+        "letters",
+        "rude",
+        "empty",
+    ],
 )
 async def test_an_unfit_quick_reply_is_not_used(table: Table, script: list[Any]) -> None:
     table.quick.scripts = [script]

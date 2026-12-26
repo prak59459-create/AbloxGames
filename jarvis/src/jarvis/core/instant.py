@@ -163,6 +163,7 @@ def match(heard: str, now: datetime | None = None) -> Instant | None:
 class Work(StrEnum):
     """What kind of thinking a request takes; it only picks the wording of the first answer."""
 
+    NOD = "nod"
     CHAT = "chat"
     CALCULATE = "calculate"
     WRITE = "write"
@@ -199,7 +200,7 @@ _WORK: list[tuple[Work, re.Pattern[str]]] = [
     (
         Work.ADVISE,
         re.compile(
-            r"おすすめ|オススメ|お勧め|どう思|どうしよう|どうすれば|どうしたら|いいかな|いいと思う|迷って|相談|アイデア|アイディア"
+            r"おすすめ|オススメ|お勧め|どう思|どうしよう|どうすれば|どうしたら|いいかな|いいと思う|迷って|悩んで|困って|相談|アイデア|アイディア"
         ),
     ),
     (
@@ -213,29 +214,49 @@ _WORK: list[tuple[Work, re.Pattern[str]]] = [
     ),
 ]
 
+# What a request may contain even when it ends like a statement.
 _ASKS = re.compile(
     r"何(?!か|も|でもな|となく)|なに(?!か|も)|(?<![一-龯ァ-ヶー])なん(で|の|に|て|時|日|人|個)|誰|だれ|どこ|いつ(?!も|か|の間)"
-    r"|どう(?!も|ぞ|いたし|せ)|どの|どれ|どっち|どちら|どんな|いくつ|いくら|なぜ"
-    r"|[?？]$|(です|ます|ました|でした|でしょう|ません)か$|(かな|かい|だっけ|っけ|かしら)$|って$"
-    r"|(て|で)(ください|下さい|くれ|くれる|くれない|ほしい|欲しい|もらえる|もらえない|みて|おいて)|お願い|頼む|頼みたい"
-    r"|(調べ|確認し|探し|見せ|出し|開い|閉め|つけ|付け|消し|起動し|再生し|読ん|送っ|手伝っ|覚え|設定し|予約し|続け|考え)て$"
-    # 「東京から大阪までの距離」 asks without a question word.
-    r"|(距離|高さ|長さ|大きさ|重さ|深さ|広さ|速さ|面積|人口|首都|値段|料金|確率|順位|意味|由来|語源|歴史|違い|方法|場所|名所|例文|レシピ|[きしちびみりいえけせてねべめれ]方)$"
+    r"|どう(?!も|ぞ|いたし|せ)|どの|どれ|どっち|どちら|どんな|いくつ|いくら|なぜ|お願い|頼む|頼みたい"
+    r"|(です|ます|ました|でした|でしょう|ません)か$|(かな|かい|っけ|かしら)$"
+    r"|[てで](ください|下さい|くれ|くれる|くれない|ほしい|欲しい|もらえる|もらえない|ね|よ|よね)$|なさい$|(欲し|ほし)い$|占い$"
+    r"|(し|立て|考え|作り|調べ|知り|聞き|覚え)たい$|(わから|分から|思い出せ|でき|出来)ない$"
+    r"|(できる|出来る|わかる|分かる|(知って|覚えて)い?る|[使言会買]える|話せる|読める|書ける|行ける|作れる|送れる|ある)$"
+    # These are about what was said before, which the quick model does not know.
+    r"|^(それ|その|さっき|もっと|じゃあ|違う|ちがう|そうじゃな|ほかに|他に|続き)"
 )
+# Small talk tells something, so it ends like a statement. What ends in any other way wants something:
+# 「部屋の温度を下げて」, 「世界で二番目に高い山」, 「しりとりしよう」. The quick model would only make up an answer.
+_STATEMENT = re.compile(
+    r"([ただいるすむぬぶぐねよわぞぜ]|なあ|なぁ|もん|だもの|のに|かも|ないと|(ちゃ|じゃ|しま)って"
+    # Not 「触るな」, 「もっと詳しく」, 「ことわざを一つ」 and 「しりとりしよう」.
+    r"|(?<![うくぐすつぬぶむる])な|(?<![しくきん早速遅長短高低安近遠])く|(?<![一二三四五六七八九とたっ])つ"
+    r"|(?<![ぁ-ん])う|そう|でしょう|だろう"
+    r"|^(やば|まじ|マジ|最高|最悪|残念|無理|楽しみ|ラッキー|ショック))$"
+)
+# There is more to come, so a nod is the natural answer.
+_OPEN_END = re.compile(r"(けど|けれど|けれども|から|ので|し)$")
 _LONG = 30
 
 
 def work_for(text: str) -> Work | None:
     """What kind of work a request is, or None when it sounds like small talk."""
     text = tidy(text)
+    asks = "?" in text
+    text = _EDGE.sub("", text)
     work = next((work for work, pattern in _WORK if pattern.search(text)), None)
-    if work is None and not _ASKS.search(text) and len(text) <= _LONG:
-        return None
+    if work is None and not asks and not _ASKS.search(text) and len(text) <= _LONG:
+        if _STATEMENT.search(text):
+            return None
+        if _OPEN_END.search(text):
+            return Work.NOD
     return Work.OTHER if work is None or _NOT_YET.search(text) else work
 
 
 _STARTING: dict[Work, tuple[str, ...]] = {
-    Work.CHAT: (NOD,),
+    Work.NOD: (NOD,),
+    # Not a nod: 「玄関の鍵閉めてくれた」 may be a question, and then a nod means yes.
+    Work.CHAT: ("そうですね、少し考えます。",),
     Work.CALCULATE: ("計算します。",),
     Work.WRITE: ("はい、作成します。", "承知しました。書いてみます。"),
     Work.SORT_OUT: ("はい、整理します。",),
