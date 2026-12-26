@@ -17,6 +17,9 @@ from . import config, winjob
 
 log = logging.getLogger(__name__)
 
+# Only a server on this computer can be started from here.
+_HERE = ("127.0.0.1", "localhost", "::1")
+
 
 class Server:
     """A program that JARVIS talks to.
@@ -25,9 +28,17 @@ class Server:
     JARVIS had to start ends with JARVIS.
     """
 
-    def __init__(self, name: str, http: httpx.AsyncClient, health: str, command: list[str] | None) -> None:
+    def __init__(
+        self,
+        name: str,
+        http: httpx.AsyncClient,
+        health: str,
+        command: list[str] | None,
+        environment: dict[str, str] | None = None,
+    ) -> None:
         self.name = name
         self.command = command
+        self.environment = environment or {}
         self._http = http
         self._health = health
         self._process: subprocess.Popen[bytes] | None = None
@@ -78,6 +89,7 @@ class Server:
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
+                env={**os.environ, **self.environment},
                 # Ctrl+C is meant for JARVIS, which then ends its servers in the right order.
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 start_new_session=True,
@@ -108,8 +120,26 @@ class Server:
 
 
 def ollama(http: httpx.AsyncClient) -> Server:
+    """An Ollama of JARVIS's own, next to the one that the Ollama app may be running.
+
+    Both use the same models. This one ends with JARVIS, however that happens,
+    and frees the memory; and it can be started with settings that suit JARVIS.
+    """
     program = shutil.which("ollama") or _first([_local("Programs/Ollama/ollama.exe")])
-    return Server("Ollama", http, "/api/version", [program, "serve"] if program else None)
+    url = http.base_url
+    return Server(
+        "Ollama",
+        http,
+        "/api/version",
+        [program, "serve"] if program and url.host in _HERE else None,
+        {
+            "OLLAMA_HOST": f"{url.host}:{url.port or 80}",
+            # Downloads that the app has not finished are not for this one to clear away.
+            "OLLAMA_NOPRUNE": "1",
+            # Without this every conversation that is over stays in RAM, up to 8 GB per model.
+            "LLAMA_ARG_CACHE_RAM": "0",
+        },
+    )
 
 
 def voicevox(http: httpx.AsyncClient, engine_path: str) -> Server:
@@ -121,8 +151,8 @@ def voicevox(http: httpx.AsyncClient, engine_path: str) -> Server:
     ]
     program = _first([Path(engine_path)] if engine_path else places)
     url = http.base_url
-    command = [program, "--host", url.host, "--port", str(url.port or 80)] if program else None
-    return Server("VOICEVOX", http, "/version", command)
+    start = [program, "--host", url.host, "--port", str(url.port or 80)] if program else None
+    return Server("VOICEVOX", http, "/version", start if url.host in _HERE else None)
 
 
 def engine_folder() -> Path:

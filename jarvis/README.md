@@ -68,7 +68,7 @@ Phase 1 で何を作り、なぜそう決めたかは [docs/phase1.md](docs/phas
    jarvis.bat bench
    ```
 
-3. 1 時間動かし続けて、メモリが増えないか測る。
+3. 1 時間動かし続けて、メモリが増え続けないか測る。「後半」の増加が 0 に近ければ正常です。
 
    ```bat
    jarvis.bat bench --soak 60

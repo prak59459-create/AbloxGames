@@ -27,7 +27,7 @@ from .voice.tts import VoiceError, Voicevox
 log = logging.getLogger(__name__)
 
 # Ollama frees a model that was not used for this long. JARVIS asks for the models more often than
-# that, so they stay, and yet they are gone soon after JARVIS is, whatever ended it.
+# that, so they stay; and in an Ollama that is not its own they are still gone soon after JARVIS is.
 _KEEP = "30m"
 _KEEP_FOR_NOW = "5m"
 _HEARTBEAT = 300.0

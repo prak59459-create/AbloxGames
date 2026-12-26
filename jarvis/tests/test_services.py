@@ -13,10 +13,10 @@ from jarvis.core.ollama import client
 from jarvis.services import Server
 
 PROGRAM = textwrap.dedent("""
-    import http.server, sys
+    import http.server, os, sys
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200); self.end_headers(); self.wfile.write(b'"1.0"')
+            self.send_response(200); self.end_headers(); self.wfile.write(f'"{os.environ["VERSION"]}"'.encode())
         def log_message(self, *a): pass
     http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 """)
@@ -42,7 +42,8 @@ async def test_a_running_server_is_left_alone(stub: StubServer) -> None:
 
 async def test_a_server_that_jarvis_started_ends_with_it(port: int, home: Path) -> None:
     async with client(f"http://127.0.0.1:{port}") as http:
-        server = Server("Test", http, "/version", [sys.executable, "-c", PROGRAM, str(port)])
+        command = [sys.executable, "-c", PROGRAM, str(port)]
+        server = Server("Test", http, "/version", command, {"VERSION": "1.0"})
         assert await server.version() is None
         assert await server.ensure(wait=20)
         assert await server.version() == "1.0"
@@ -60,7 +61,7 @@ async def test_a_program_that_fails_is_noticed_at_once(port: int) -> None:
 
 
 async def test_another_program_may_be_faster(stub: StubServer, home: Path) -> None:
-    """The app of Ollama starts the same server; the one that JARVIS starts then finds the port taken."""
+    """Then the server that JARVIS starts finds its port taken and ends, but there is one all the same."""
     up = home / "up"
     stub.routes["GET /api/version"] = lambda query: {"version": "0.40.26"} if up.exists() else None
     late = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch(); exit(1)", str(up)]
@@ -68,6 +69,18 @@ async def test_another_program_may_be_faster(stub: StubServer, home: Path) -> No
         server = Server("Ollama", http, "/api/version", late)
         assert await server.ensure(wait=20)
         server.close()
+
+
+async def test_ollama_runs_where_the_settings_say(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda name: f"/programs/{name}")
+    async with client("http://127.0.0.1:11435") as http:
+        server = services.ollama(http)
+        assert server.command == ["/programs/ollama", "serve"]
+        assert server.environment["OLLAMA_HOST"] == "127.0.0.1:11435"
+    # One on another computer can't be started from here.
+    async with client("http://192.168.0.5:11434") as http:
+        assert services.ollama(http).command is None
+        assert services.voicevox(http, sys.executable).command is None
 
 
 async def test_the_command_for_voicevox(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -62,7 +62,7 @@ class MicConfig:
 
 @dataclass(frozen=True)
 class Config:
-    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_url: str = "http://127.0.0.1:11435"
     quick: QuickConfig = field(default_factory=QuickConfig)
     expert: ExpertConfig = field(default_factory=ExpertConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
