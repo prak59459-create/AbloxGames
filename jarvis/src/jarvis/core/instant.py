@@ -189,12 +189,17 @@ _WORK: list[tuple[Work, re.Pattern[str]]] = [
     ),
     (
         Work.SORT_OUT,
-        re.compile(r"要約|まとめて|整理して|比較|比べ|違い|(高さ|長さ|大きさ|値段|時間|距離)の?差"),
+        # Only what is said or written: 「荷物をまとめて」 is nothing JARVIS can do.
+        re.compile(
+            r"要約|(文|話|内容|要点|会議|議事録|記事|情報|意見|考え|メモ|ノート).*(まとめ|整理し)て"
+            r"|比較|比べ|違い|(高さ|長さ|大きさ|値段|時間|距離)の?差"
+        ),
     ),
     (
         Work.WRITE,
         re.compile(
-            r"(書い|作っ|つくっ|作成し|訳し|翻訳し|直し|添削し)て|(文章|文面|メール|作文|コード|関数|プログラム).*(考え|書|作)"
+            r"(書い|訳し|翻訳し|添削し)て"
+            r"|(文|メール|手紙|レポート|スピーチ|挨拶|物語|歌詞|コード|関数|プログラム|クイズ|問題|リスト|計画).*(考え|書|作|直し)"
         ),
     ),
     (
@@ -245,11 +250,10 @@ def work_for(text: str) -> Work | None:
     asks = "?" in text
     text = _EDGE.sub("", text)
     work = next((work for work, pattern in _WORK if pattern.search(text)), None)
-    if work is None and not asks and not _ASKS.search(text) and len(text) <= _LONG:
-        if _STATEMENT.search(text):
-            return None
-        if _OPEN_END.search(text):
-            return Work.NOD
+    if work is None and _STATEMENT.search(text):
+        return Work.CHAT if asks or _ASKS.search(text) or len(text) > _LONG else None
+    if work is None and not asks and _OPEN_END.search(text):
+        return Work.NOD
     return Work.OTHER if work is None or _NOT_YET.search(text) else work
 
 
